@@ -6,36 +6,55 @@
 
 import rclpy
 from nav_msgs.msg import Odometry
+from rclpy.node import Node
 from geometry_msgs.msg import Twist
+from rclpy.signals import SignalHandlerOptions
 
-def odometry_callback(msg, node):
-    z = msg.pose.pose.position.z
-    node.get_logger().info(f'Current altitude: {z:.2f} m')
 
-def velocity_push(velocityz, publisher):
-    velocity_msg = Twist()
+class QuadcopterController(Node):
+    def __init__(self):
+        super().__init__("quad_node")
+        self.current_odometry = None
+        self.target_z = 2.0
+        self.kp = 0.5
 
-    velocity_msg.linear.z = velocityz
+        self.create_subscription(Odometry, '/model/x3/odometry', self.on_odom, 10)
+        self.publisher = self.create_publisher(Twist, '/X3/gazebo/command/twist', 10)
 
-    publisher.publish(velocity_msg)
+        self.create_timer(0.1, self.on_timer)
+        
+    def on_odom(self, msg):
+        self.current_odometry = msg
+        
+
+    def on_timer(self):
+        if self.current_odometry is None:
+            self.get_logger().info('No odometry yet...')
+            return
+        velocity_z = self.kp*(self.target_z - self.current_odometry.pose.pose.position.z)
+        velocity_z = max(-1.0, min(1.0, velocity_z))
+
+        vel = Twist()
+        vel.linear.z = velocity_z
+
+        self.publisher.publish(vel)
+        self.get_logger().info(f'z={self.current_odometry.pose.pose.position.z:.2f} vz={velocity_z:.2f}', throttle_duration_sec=1.0)
+        
+
 
 def main():
-    rclpy.init()
-    node = rclpy.create_node('quadcopter_controller')
-    node.get_logger().info('Quadcopter controller node has been started.')
-
-    twist_publisher = node.create_publisher(Twist, '/X3/gazebo/command/twist', 10)
-
-    vel_z = 0.5
-
-    node.create_timer(0.1, lambda: velocity_push(vel_z , twist_publisher))
-
-    node.create_subscription(Odometry, '/model/x3/odometry', lambda msg: odometry_callback(msg, node), 10)
-
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    node = QuadcopterController()
     
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.publisher.publish(Twist())
+        node.destroy_node()
+        rclpy.shutdown()
 
 if __name__ == '__main__':
     main()
